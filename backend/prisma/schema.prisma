@@ -1,0 +1,87 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model appointments {
+  id           Int      @id @default(autoincrement())
+  pet_id       Int?
+  scheduled_at DateTime @db.Timestamptz(6)
+  reason       String?
+  status       String?  @default("scheduled")
+  pets         pets?    @relation(fields: [pet_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pet_id], map: "idx_appointments_pet_id")
+}
+
+model customers {
+  id         Int       @id @default(autoincrement())
+  phone      String    @unique
+  name       String
+  email      String?
+  created_at DateTime? @default(now()) @db.Timestamptz(6)
+  pets       pets[]
+
+  @@index([phone], map: "idx_customers_phone")
+}
+
+model medications {
+  id         Int       @id @default(autoincrement())
+  pet_id     Int?
+  name       String
+  dosage     String?
+  frequency  String?
+  start_date DateTime? @db.Date
+  end_date   DateTime? @db.Date
+  active     Boolean?  @default(true)
+  pets       pets?     @relation(fields: [pet_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pet_id], map: "idx_medications_pet_id")
+}
+
+model pets {
+  id            Int            @id @default(autoincrement())
+  customer_id   Int?
+  name          String
+  species       String
+  breed         String?
+  date_of_birth DateTime?      @db.Date
+  weight_lbs    Decimal?       @db.Decimal(5, 2)
+  notes         String?
+  appointments  appointments[]
+  medications   medications[]
+  customers     customers?     @relation(fields: [customer_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  vaccinations  vaccinations[]
+  visits        visits[]
+
+  @@index([customer_id], map: "idx_pets_customer_id")
+}
+
+model vaccinations {
+  id                Int       @id @default(autoincrement())
+  pet_id            Int?
+  vaccine_name      String
+  last_administered DateTime? @db.Date
+  next_due          DateTime? @db.Date
+  status            String?   @default("up_to_date")
+  pets              pets?     @relation(fields: [pet_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pet_id], map: "idx_vaccinations_pet_id")
+}
+
+model visits {
+  id         Int      @id @default(autoincrement())
+  pet_id     Int?
+  visit_date DateTime @db.Date
+  reason     String?
+  diagnosis  String?
+  notes      String?
+  vet_name   String?
+  pets       pets?    @relation(fields: [pet_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([pet_id], map: "idx_visits_pet_id")
+}

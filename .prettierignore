@@ -1,0 +1,9 @@
+node_modules
+dist
+build
+backend/src/generated
+backend/dist
+*.lockb
+bun.lock
+package-lock.json
+.next

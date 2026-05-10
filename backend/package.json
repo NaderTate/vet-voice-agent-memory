@@ -1,0 +1,28 @@
+{
+  "name": "vet-voice-agent-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "db:setup": "bun scripts/db-setup.ts"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^0.10.4",
+    "@prisma/adapter-neon": "^7.8.0",
+    "@prisma/client": "^7.8.0",
+    "@types/ws": "^8.18.1",
+    "express": "^4.21.2",
+    "prisma": "^7.8.0",
+    "ws": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.5",
+    "dotenv": "^17.4.2",
+    "prettier": "^3.8.3",
+    "typescript": "^5.7.3"
+  }
+}
