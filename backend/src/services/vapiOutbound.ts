@@ -2,10 +2,28 @@
 // a personalized assistant via /assistant-request webhook; outbound has no
 // such webhook, so we build the assistant config inline and POST it.
 //
+// Voice / transcriber / model constants are shared with the inbound flow
+// via ../config.ts so swapping providers is a one-line change.
+//
 // Docs: https://docs.vapi.ai/api-reference/calls/create
 // Endpoint: POST https://api.vapi.ai/call
 
+import {
+  VOICE,
+  TRANSCRIBER,
+  MODEL_PROVIDER,
+  MODEL_NAME,
+  OUTBOUND_MAX_DURATION_SEC,
+  requireEnv,
+} from '../config.js';
+
 const VAPI_API_BASE = 'https://api.vapi.ai';
+
+// Outbound calls hit Vapi over the public internet, so we bound the request
+// with an AbortController. BullMQ's default lockDuration is 30s; the worker
+// overrides it to 120s, so this 60s ceiling sits comfortably inside the lock
+// and gives us a fast-fail if Vapi is slow.
+const VAPI_REQUEST_TIMEOUT_MS = 60_000;
 
 export interface PlaceCallParams {
   toNumber: string;        // E.164
@@ -23,51 +41,45 @@ export interface PlaceCallResult {
 export async function placeOutboundCall(
   params: PlaceCallParams
 ): Promise<PlaceCallResult> {
-  const apiKey = process.env.VAPI_API_KEY;
-  const phoneNumberId = process.env.VAPI_PHONE_NUMBER_ID;
-
-  if (!apiKey || !phoneNumberId) {
-    throw new Error(
-      '[vapi-outbound] VAPI_API_KEY and VAPI_PHONE_NUMBER_ID must be set in .env'
-    );
-  }
+  const apiKey = requireEnv('VAPI_API_KEY');
+  const phoneNumberId = requireEnv('VAPI_PHONE_NUMBER_ID');
 
   const body = {
     phoneNumberId,
     customer: { number: params.toNumber },
     assistant: {
-      name: 'Brookside Vet — vaccine reminder',
+      name: 'Brookside Vet vaccine reminder',
       firstMessage: params.firstMessage,
       firstMessageMode: 'assistant-speaks-first',
-      voice: {
-        provider: '11labs',
-        voiceId: '6fZce9LFNG3iEITDfqZZ',
-        model: 'eleven_multilingual_v2',
-        stability: 0.5,
-        similarityBoost: 0.8,
-        style: 0.3,
-        useSpeakerBoost: true,
-        optimizeStreamingLatency: 1,
-      },
-      transcriber: { provider: 'deepgram', model: 'nova-3', language: 'en' },
+      voice: VOICE,
+      transcriber: TRANSCRIBER,
       model: {
-        provider: 'openai',
-        model: 'gpt-4o-mini',
+        provider: MODEL_PROVIDER,
+        model: MODEL_NAME,
         messages: [{ role: 'system', content: params.systemPrompt }],
       },
-      maxDurationSeconds: 180,
+      maxDurationSeconds: OUTBOUND_MAX_DURATION_SEC,
     },
     metadata: params.metadata,
   };
 
-  const res = await fetch(`${VAPI_API_BASE}/call`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), VAPI_REQUEST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${VAPI_API_BASE}/call`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 
   const json: any = await res.json().catch(() => ({}));
 
@@ -76,28 +88,30 @@ export async function placeOutboundCall(
     throw new Error(`[vapi-outbound] ${res.status} ${res.statusText}: ${detail}`);
   }
 
-  const callId: string | undefined = json?.id;
-  if (!callId) {
+  const callId = json?.id;
+  if (typeof callId !== 'string' || callId.length === 0) {
     throw new Error(
-      `[vapi-outbound] Vapi response missing id: ${JSON.stringify(json).slice(0, 300)}`
+      `[vapi-outbound] Vapi response missing string id: ${JSON.stringify(json).slice(0, 300)}`
     );
   }
 
-  return { callId, status: json?.status ?? 'unknown', rawResponse: json };
+  const status = typeof json?.status === 'string' ? json.status : 'unknown';
+  return { callId, status, rawResponse: json };
 }
 
-// Vapi end-of-call statuses that mean "the customer didn't pick up".
-// Pulled from Vapi's endedReason enum.
-const NO_ANSWER_REASONS = new Set([
-  'customer-did-not-answer',
-  'customer-busy',
-  'twilio-failed-to-connect-call',
-  'voicemail',
-  'silence-timed-out',
-  'customer-ended-call-no-greeting',
+// Vapi end-of-call reasons that indicate a human actually engaged with the
+// call. Anything NOT in this set is treated as no-answer and triggers the
+// retry / SMS fallback. Failing closed is the safer default for a reminder
+// pipeline: better to retry once unnecessarily than to silently skip a
+// customer whose endedReason we don't recognize.
+const ANSWERED_REASONS = new Set([
+  'customer-ended-call',
+  'assistant-ended-call',
+  'assistant-said-end-call-phrase',
+  'assistant-forwarded-call',
 ]);
 
-export function isNoAnswerEndedReason(reason: string | null | undefined): boolean {
+export function wasCallAnswered(reason: string | null | undefined): boolean {
   if (!reason) return false;
-  return NO_ANSWER_REASONS.has(reason);
+  return ANSWERED_REASONS.has(reason);
 }

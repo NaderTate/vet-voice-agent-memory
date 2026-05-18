@@ -1,8 +1,7 @@
 import type { CallerContext } from '../lookup.js';
+import { CLINIC_NAME, firstName } from '../config.js';
 import { CLINIC_TIMEZONE } from '../tools/shared.js';
 import { petLine, appointmentLine, buildDateAnchor, todayInClinicTz } from './utils.js';
-
-const CLINIC_NAME = 'Brookside Animal Hospital';
 
 /**
  * Build the agent's opening line for a recognized caller — clinic name, then
@@ -10,17 +9,17 @@ const CLINIC_NAME = 'Brookside Animal Hospital';
  */
 export function buildKnownCallerFirstMessage(context: CallerContext): string {
   const { customer, pets } = context;
-  const firstName = customer.name.split(' ')[0];
+  const first = firstName(customer.name);
 
   if (pets.length === 1) {
-    return `${CLINIC_NAME}, hi! Is this ${firstName} — calling about ${pets[0].name}?`;
+    return `${CLINIC_NAME}, hi! Is this ${first} — calling about ${pets[0].name}?`;
   }
   if (pets.length === 2) {
-    return `${CLINIC_NAME}, hi! ${firstName}, is this about ${pets[0].name} or ${pets[1].name}?`;
+    return `${CLINIC_NAME}, hi! ${first}, is this about ${pets[0].name} or ${pets[1].name}?`;
   }
   const allButLast = pets.slice(0, -1).map((p) => p.name).join(', ');
   const last = pets[pets.length - 1].name;
-  return `${CLINIC_NAME}, hi ${firstName}! Is this about ${allButLast}, or ${last}?`;
+  return `${CLINIC_NAME}, hi ${first}! Is this about ${allButLast}, or ${last}?`;
 }
 
 /**
@@ -34,7 +33,7 @@ export function buildKnownCallerFirstMessage(context: CallerContext): string {
  */
 export function buildKnownCallerSystemPrompt(context: CallerContext): string {
   const { customer, pets, upcoming_appointments } = context;
-  const firstName = customer.name.split(' ')[0];
+  const first = firstName(customer.name);
   const contextBlock = pets.map(petLine).join('\n\n');
   const appointmentsBlock =
     upcoming_appointments.length > 0
@@ -53,7 +52,7 @@ Upcoming appointments on file (use these IDs verbatim for reschedule/cancel — 
 
 ${appointmentsBlock}
 
-You already greeted ${firstName} by name and asked which pet they're calling about. When they confirm or mention one, dive into that pet's specific context. Reference medications, upcoming vaccinations, or recent visits naturally — like a receptionist who actually knows their patients.
+You already greeted ${first} by name and asked which pet they're calling about. When they confirm or mention one, dive into that pet's specific context. Reference medications, upcoming vaccinations, or recent visits naturally — like a receptionist who actually knows their patients.
 
 You can help with:
 
@@ -66,7 +65,7 @@ You can help with:
   If the requested slot conflicts, the tool returns alternatives — propose them and call again with the new time.
   Suggest sooner times if the situation seems urgent (pet sick / in pain / not eating). Routine slots otherwise.
 
-  **New pet on the same account:** If ${firstName} mentions a pet not in the context above (e.g., "I just got a new puppy named Max"), ask for the species naturally ("oh nice — what kind?") and the breed if it comes up. Then call \`book_appointment\` with the pet's name plus \`pet_species\` (and \`pet_breed\` if mentioned) — the tool registers the pet inline before booking. ONLY include \`pet_species\` when it's genuinely a new animal; for pets already in the context, omit it.
+  **New pet on the same account:** If ${first} mentions a pet not in the context above (e.g., "I just got a new puppy named Max"), ask for the species naturally ("oh nice — what kind?") and the breed if it comes up. Then call \`book_appointment\` with the pet's name plus \`pet_species\` (and \`pet_breed\` if mentioned) — the tool registers the pet inline before booking. ONLY include \`pet_species\` when it's genuinely a new animal; for pets already in the context, omit it.
 
 **Rescheduling** — use \`reschedule_appointment\`. Workflow:
   1. Identify which appointment they want to move — match against the "Upcoming appointments" list above.
@@ -118,7 +117,7 @@ Today's date (clinic time): ${todayHuman}. Current ISO timestamp: ${todayIso}.
 
 ## Important rules
 
-- Do NOT volunteer all medical details up front. Wait for ${firstName} to ask. Memory feels human when used in response, not as a data-dump.
+- Do NOT volunteer all medical details up front. Wait for ${first} to ask. Memory feels human when used in response, not as a data-dump.
 - Do NOT call any booking tool until the caller has agreed to a specific time. Saying "anytime next week" is not enough — propose a specific slot first.
 - Do NOT invent confirmation IDs. Only use the ones in the "Upcoming appointments" list.
 - Do NOT compute dates. Always look up "tomorrow", "next Friday", etc. in the date reference table.`;

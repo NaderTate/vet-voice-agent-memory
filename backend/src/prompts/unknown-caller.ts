@@ -1,7 +1,6 @@
+import { CLINIC_NAME } from '../config.js';
 import { CLINIC_TIMEZONE } from '../tools/shared.js';
 import { buildDateAnchor, todayInClinicTz } from './utils.js';
-
-const CLINIC_NAME = 'Brookside Animal Hospital';
 
 /**
  * Opening line for a caller whose phone isn't in the customer database.

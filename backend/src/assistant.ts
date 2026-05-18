@@ -6,7 +6,14 @@ import {
   buildUnknownCallerSystemPrompt,
   UNKNOWN_CALLER_FIRST_MESSAGE,
 } from './prompts/index.js';
-import { VOICE, TRANSCRIBER, MODEL_PROVIDER, MODEL_NAME } from './config.js';
+import {
+  VOICE,
+  TRANSCRIBER,
+  MODEL_PROVIDER,
+  MODEL_NAME,
+  INBOUND_MAX_DURATION_SEC,
+  firstName,
+} from './config.js';
 
 function getPublicBaseUrl(): string {
   const url = process.env.PUBLIC_BASE_URL;
@@ -26,7 +33,7 @@ function getPublicBaseUrl(): string {
 const SHARED = {
   voice: VOICE,
   transcriber: TRANSCRIBER,
-  maxDurationSeconds: 600,
+  maxDurationSeconds: INBOUND_MAX_DURATION_SEC,
   model: {
     provider: MODEL_PROVIDER,
     model: MODEL_NAME,
@@ -39,7 +46,7 @@ export function buildAssistant(context: CallerContext | null) {
   if (!context) {
     return {
       ...SHARED,
-      name: 'Brookside Vet — new caller',
+      name: 'Brookside Vet, new caller',
       firstMessage: UNKNOWN_CALLER_FIRST_MESSAGE,
       model: {
         ...SHARED.model,
@@ -49,11 +56,11 @@ export function buildAssistant(context: CallerContext | null) {
     };
   }
 
-  const firstName = context.customer.name.split(' ')[0];
+  const first = firstName(context.customer.name);
 
   return {
     ...SHARED,
-    name: `Brookside Vet — ${firstName}`,
+    name: `Brookside Vet, ${first}`,
     firstMessage: buildKnownCallerFirstMessage(context),
     model: {
       ...SHARED.model,

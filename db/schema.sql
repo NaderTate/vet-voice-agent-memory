@@ -82,16 +82,26 @@ CREATE INDEX idx_appointments_pet_id ON appointments(pet_id);
 -- One row per vaccination we're going to call about. We track call attempts
 -- + Vapi call_id so the end-of-call webhook can locate the right job and
 -- decide whether to enqueue a retry / SMS fallback.
+--
+-- status values (kept in sync with src/reminders/status.ts REMINDER_STATUS):
+--   pending           — row created, call-attempt-1 enqueued
+--   call_1_placed     — call-attempt-1 placed via Vapi, awaiting end-of-call webhook
+--   call_1_no_answer  — Vapi reported no-answer reason; call-attempt-2 enqueued
+--   call_2_placed     — call-attempt-2 placed
+--   call_2_no_answer  — second no-answer; send-sms enqueued
+--   sms_sent          — fallback SMS sent via Twilio
+--   human_reached     — a human picked up; we did NOT verify they booked
+--   failed            — terminal error
 CREATE TABLE reminder_jobs (
   id SERIAL PRIMARY KEY,
   vaccination_id INT NOT NULL UNIQUE REFERENCES vaccinations(id) ON DELETE CASCADE,
   customer_id INT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
   pet_id INT NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
-  -- pending | call_1_placed | call_1_no_answer | call_2_placed | call_2_no_answer | sms_sent | confirmed | failed
   status TEXT NOT NULL DEFAULT 'pending',
   attempt_count INT NOT NULL DEFAULT 0,
-  last_call_id TEXT,
-  last_call_status TEXT,
+  last_call_id TEXT,             -- Vapi call id (most recent placement)
+  last_call_status TEXT,         -- Vapi endedReason or 'placed'
+  last_sms_sid TEXT,             -- Twilio message SID if SMS fallback fired
   scheduled_for TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

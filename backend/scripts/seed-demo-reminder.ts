@@ -1,22 +1,28 @@
-// Demo-time helper: pick a known caller (Sarah Chen's Bailey) and force one
-// of her vaccinations to be due "1 day from now + a few minutes" so the
-// reminder pipeline fires on camera.
+// Demo-time helper. Forces a known vaccination to fire on a specific clock
+// instead of waiting hours for the natural lead time to elapse.
+//
+// We bypass the natural scanner path because `vaccinations.next_due` is a
+// DATE column (UTC-midnight-truncated), so round-tripping a near-future
+// timestamp through it loses the time-of-day. Instead the seeder creates
+// (or refreshes) the reminder_jobs row directly with scheduled_for = now +
+// minutesOut, and enqueues call-attempt-1 with that exact delay.
+//
+// The vaccination's next_due is bumped to a sensible "tomorrow" so the
+// agent's first message has a believable due date to mention on the call.
 //
 // Usage:
-//   bun run demo:seed-reminder                      # default: Bailey, Rabies, due tomorrow
-//   bun run demo:seed-reminder -- --minutes-out 3   # fires the call in 3 minutes
-//
-// Combined with RETRY_DELAY_MS=15000 in .env, you can film the full
-// call-1 -> call-2 -> SMS chain in under a minute.
+//   bun scripts/seed-demo-reminder.ts                        # default Bailey, Rabies, 2 min out
+//   bun scripts/seed-demo-reminder.ts --minutes-out 3        # fires in 3 min
+//   bun scripts/seed-demo-reminder.ts --pet Mochi --vaccine FVRCP --minutes-out 1
 
 import { prisma } from '../src/db.js';
-import { scanAndEnqueue } from '../src/scheduler/scanAndEnqueue.js';
+import { enqueueCallAttempt1 } from '../src/queue/reminderQueue.js';
+import { REMINDER_STATUS } from '../src/reminders/status.js';
 
 interface Args {
   petName: string;
   vaccineName: string;
-  minutesOut: number; // how many minutes from now until next_due
-  leadHours: number;  // matches REMINDER_LEAD_HOURS in .env
+  minutesOut: number;
 }
 
 function parseArgs(): Args {
@@ -24,14 +30,16 @@ function parseArgs(): Args {
   const args: Args = {
     petName: 'Bailey',
     vaccineName: 'Rabies',
-    minutesOut: Number(process.env.REMINDER_LEAD_HOURS ?? 24) * 60 + 2, // fire ~2 min after scan
-    leadHours: Number(process.env.REMINDER_LEAD_HOURS ?? 24),
+    minutesOut: 2,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--pet') args.petName = argv[++i];
     else if (a === '--vaccine') args.vaccineName = argv[++i];
     else if (a === '--minutes-out') args.minutesOut = Number(argv[++i]);
+  }
+  if (!Number.isFinite(args.minutesOut) || args.minutesOut < 0) {
+    throw new Error(`--minutes-out must be a non-negative number, got ${argv}`);
   }
   return args;
 }
@@ -44,6 +52,7 @@ async function main() {
     include: { vaccinations: true, customers: true },
   });
   if (!pet) throw new Error(`No pet named ${args.petName}`);
+  if (!pet.customers) throw new Error(`Pet ${args.petName} has no owner`);
 
   const vacc = pet.vaccinations.find(
     (v) => v.vaccine_name.toLowerCase() === args.vaccineName.toLowerCase()
@@ -54,40 +63,44 @@ async function main() {
     );
   }
 
-  const nextDue = new Date(Date.now() + args.minutesOut * 60 * 1000);
-  // Vaccinations.next_due is a DATE column. We need next_due to land on a
-  // calendar day such that (next_due - leadHours) lands in the near future.
-  // Simplest: bump next_due to the day that puts the call ~minutesOut from now.
-  const callFireAt = new Date(Date.now() + args.minutesOut * 60 * 1000);
-  const targetNextDue = new Date(
-    callFireAt.getTime() + args.leadHours * 60 * 60 * 1000
-  );
+  const scheduledFor = new Date(Date.now() + args.minutesOut * 60 * 1000);
 
+  // Bump next_due to tomorrow so the system prompt has a believable date.
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
   await prisma.vaccinations.update({
     where: { id: vacc.id },
+    data: { next_due: tomorrow, status: 'due_soon' },
+  });
+
+  // Wipe any prior reminder for this vaccination so the seed starts clean.
+  await prisma.reminder_jobs.deleteMany({ where: { vaccination_id: vacc.id } });
+
+  const row = await prisma.reminder_jobs.create({
     data: {
-      next_due: targetNextDue,
-      status: 'due_soon',
+      vaccination_id: vacc.id,
+      customer_id: pet.customers.id,
+      pet_id: pet.id,
+      status: REMINDER_STATUS.Pending,
+      scheduled_for: scheduledFor,
     },
   });
 
-  // Wipe any prior reminder_job for this vaccination so the scanner picks it
-  // up fresh.
-  await prisma.reminder_jobs.deleteMany({
-    where: { vaccination_id: vacc.id },
-  });
-
-  console.log(
-    `[seed] ${pet.customers?.name} / ${pet.name} / ${vacc.vaccine_name} -> ` +
-      `next_due=${targetNextDue.toISOString().slice(0, 10)}, ` +
-      `call will fire at ${callFireAt.toISOString()} ` +
-      `(~${args.minutesOut} min from now)`
+  await enqueueCallAttempt1(
+    {
+      reminderJobId: row.id,
+      vaccinationId: vacc.id,
+      customerId: pet.customers.id,
+      petId: pet.id,
+    },
+    scheduledFor
   );
 
-  const result = await scanAndEnqueue();
-  console.log(`[seed] scan result:`, result);
   console.log(
-    `[seed] make sure 'bun run worker' is running so the job gets picked up.`
+    `[seed] ${pet.customers.name} / ${pet.name} / ${vacc.vaccine_name}\n` +
+      `       reminderJobId=${row.id}\n` +
+      `       fires at ${scheduledFor.toISOString()} (~${args.minutesOut} min)\n` +
+      `       make sure 'bun run worker' is running`
   );
 }
 

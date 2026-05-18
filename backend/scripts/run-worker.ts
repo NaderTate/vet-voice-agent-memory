@@ -3,16 +3,13 @@
 //
 //   bun run worker
 //
-// Splitting worker from web server is a good pattern even at our scale: it
-// means a slow Vapi call can't block the Express event loop, and you can
-// scale worker concurrency independently in prod.
+// Splitting worker from web server is a good pattern even at our scale: a
+// slow Vapi call can't block the Express event loop, and worker concurrency
+// scales independently in prod.
+//
+// SIGINT/SIGTERM handlers are registered inside startReminderWorker so the
+// process drains in-flight jobs (up to lockDuration) before exiting.
 
 import { startReminderWorker } from '../src/queue/reminderWorker.js';
 
 startReminderWorker();
-
-// Keep the process alive — BullMQ worker holds open handles, but be explicit.
-process.on('SIGINT', () => {
-  console.log('\n[worker] shutting down...');
-  process.exit(0);
-});

@@ -224,25 +224,28 @@ BullMQ + Redis handles all three for free:
 
 [Vapi calls our /api/vapi/events with end-of-call-report]
   -> handleVapiEndOfCallReport() reads endedReason
-  -> if no-answer:
-       set status=call_1_no_answer
-       enqueue 'call-attempt-2' with delay=RETRY_DELAY_MS (default 1h)
-     else:
-       set status=confirmed
+  -> if answered (a human picked up):
+       set status=human_reached
+  -> else (no answer / voicemail / unknown reason):
+       conditional UPDATE: status=call_1_no_answer WHERE status=call_1_placed
+       only if 1 row updated, enqueue 'call-attempt-2' with delay=RETRY_DELAY_MS
 
-[1 hour later, BullMQ wakes call-attempt-2]
+[RETRY_DELAY_MS later, BullMQ wakes call-attempt-2]
+  -> worker status-guard: skip if status != call_1_no_answer
   -> same flow, status=call_2_placed
 
 [Vapi end-of-call-report again]
-  -> if no-answer:
-       enqueue 'send-sms' (no delay)
-     else:
-       set status=confirmed
+  -> if answered: status=human_reached
+  -> else: status=call_2_no_answer; enqueue 'send-sms' (no delay)
 
 [Worker pulls send-sms]
   -> Twilio messages.create({ to, from, body })
-  -> set status=sms_sent
+  -> set status=sms_sent, write last_sms_sid
 ```
+
+`status=human_reached` only means "a human or voicemail engaged with the call." It does not confirm the customer agreed to book. A follow-up `record_reminder_outcome` tool for the agent to set explicit booked / declined outcomes is on the roadmap.
+
+The classifier fails closed: any Vapi `endedReason` we don't explicitly recognize as answered is treated as no-answer. Better to retry once unnecessarily than silently skip a customer whose reason code we haven't seen before.
 
 One BullMQ queue, three job types. The worker dispatches by `job.name`.
 
@@ -276,22 +279,23 @@ bun run worker   # terminal 2: BullMQ worker
 
 ### Filming the full chain
 
-Default delays are too long for a demo (1 day + 1 hour). Override in `.env`:
+Default `RETRY_DELAY_MS=3600000` (1 hour) is too long for a video. Override in `.env`:
 
 ```
-REMINDER_LEAD_HOURS=0
 RETRY_DELAY_MS=15000
 ```
 
-Then:
+Then run the seeder directly (not via `bun run` — args after `--` don't forward reliably across runtimes):
 
 ```sh
 # Seeds Sarah Chen / Bailey / Rabies to fire ~2 minutes from now.
 # Worker should be running in another terminal.
-bun run demo:seed-reminder
+bun scripts/seed-demo-reminder.ts                     # default 2 min
+bun scripts/seed-demo-reminder.ts --minutes-out 1     # 1 min
+bun scripts/seed-demo-reminder.ts --pet Mochi --vaccine FVRCP --minutes-out 1
 ```
 
-The script bumps `vaccinations.next_due` so the lead-time offset lands in the near future, wipes any prior `reminder_jobs` row, and runs the scanner. You should see the worker log a call placement within minutes.
+The seeder writes the `reminder_jobs` row directly with `scheduled_for = now + minutesOut` and enqueues `call-attempt-1` with the matching delay — bypassing the scanner's lead-hours math so the fire time is exact. Watch the worker terminal for the call placement log.
 
 ### Files added in this branch
 

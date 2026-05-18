@@ -21,10 +21,16 @@ export const reminderQueue = new Queue<ReminderJobData, void, ReminderJobName>(
   {
     connection: redisConnection,
     defaultJobOptions: {
-      removeOnComplete: { age: 60 * 60 * 24, count: 1000 }, // keep 24h of history for debugging
-      removeOnFail: { age: 60 * 60 * 24 * 7 },              // keep failures a week
-      attempts: 3,                                           // bullmq-level retry for transient errors (network blips)
-      backoff: { type: 'exponential', delay: 5_000 },
+      // attempts: 1 because every job has irreversible side effects (placing
+      // a real call, sending a real SMS). Retrying on application error would
+      // double-dial / double-text customers. Retries between attempts ARE
+      // modeled, but as separate jobs in a state machine, not BullMQ retries.
+      attempts: 1,
+      // removeOnComplete: true frees the jobId immediately so a future cycle
+      // (e.g., next year's rabies reminder for the same vaccination row) can
+      // reuse `vacc-${id}-call-1`. Failures hang around for a week for forensics.
+      removeOnComplete: true,
+      removeOnFail: { age: 60 * 60 * 24 * 7, count: 10_000 },
     },
   }
 );
@@ -61,9 +67,12 @@ export async function enqueueCallAttempt2(
   delayMs: number,
   opts: JobsOptions = {}
 ) {
+  // Guard against poisoned env values (NaN, Infinity, negative).
+  const safeDelay =
+    Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 60 * 60 * 1000;
   return reminderQueue.add('call-attempt-2', data, {
     ...opts,
-    delay: delayMs,
+    delay: safeDelay,
     jobId: callAttempt2JobId(data.vaccinationId),
   });
 }

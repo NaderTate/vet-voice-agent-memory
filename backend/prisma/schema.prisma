@@ -95,6 +95,7 @@ model reminder_jobs {
   attempt_count    Int      @default(0)
   last_call_id     String?
   last_call_status String?
+  last_sms_sid     String?
   scheduled_for    DateTime @db.Timestamptz(6)
   created_at       DateTime @default(now()) @db.Timestamptz(6)
   updated_at       DateTime @default(now()) @db.Timestamptz(6)

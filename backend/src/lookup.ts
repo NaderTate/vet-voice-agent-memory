@@ -63,7 +63,7 @@ function yearsBetween(from: Date, to: Date): number {
   return years;
 }
 
-function isoDate(d: Date | null): string {
+export function isoDate(d: Date | null): string {
   if (!d) return '';
   return d.toISOString().slice(0, 10);
 }

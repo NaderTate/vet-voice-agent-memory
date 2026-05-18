@@ -3,23 +3,32 @@ import {
   enqueueCallAttempt2,
   enqueueSendSms,
 } from '../queue/reminderQueue.js';
-import { isNoAnswerEndedReason } from '../services/vapiOutbound.js';
+import { wasCallAnswered } from '../services/vapiOutbound.js';
+import { REMINDER_STATUS } from './status.js';
 
-const RETRY_DELAY_MS = Number(process.env.RETRY_DELAY_MS ?? 60 * 60 * 1000);
+// NaN-guarded retry delay. Anything non-finite or negative falls back to 1h.
+function getRetryDelayMs(): number {
+  const parsed = Number(process.env.RETRY_DELAY_MS);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 60 * 60 * 1000;
+}
 
 /**
  * Called from POST /api/vapi/events when message.type === 'end-of-call-report'.
- * Looks the call up by Vapi callId in reminder_jobs; if found, decides what
- * happens next:
+ * Maps Vapi's end-of-call event onto our reminder state machine.
  *
- *   call_1_placed + no-answer  -> enqueue call-attempt-2 with RETRY_DELAY_MS
- *   call_1_placed + answered   -> mark confirmed
- *   call_2_placed + no-answer  -> enqueue send-sms (no delay)
- *   call_2_placed + answered   -> mark confirmed
+ * Transitions:
+ *   call_1_placed + answered     -> human_reached
+ *   call_1_placed + no-answer    -> call_1_no_answer; enqueue call-attempt-2 with RETRY_DELAY_MS
+ *   call_2_placed + answered     -> human_reached
+ *   call_2_placed + no-answer    -> call_2_no_answer; enqueue send-sms (no delay)
  *
- * Calls placed outside the reminder pipeline (inbound, tool-driven, etc.) are
- * ignored — we use the metadata.reminderJobId we stamped on the outbound call
- * to recognize ours.
+ * All status writes use conditional UPDATEs (WHERE status = expected) so
+ * duplicate webhook deliveries can't enqueue a second retry or a duplicate
+ * SMS. Webhook MUST be idempotent because Vapi retries on 5xx and may also
+ * re-deliver on its own retry policy.
+ *
+ * Calls placed outside the reminder pipeline (inbound) are ignored — we use
+ * metadata.reminderJobId stamped on the outbound call to recognize ours.
  */
 export async function handleVapiEndOfCallReport(message: any) {
   const callId: string | undefined = message?.call?.id;
@@ -33,8 +42,6 @@ export async function handleVapiEndOfCallReport(message: any) {
     return;
   }
 
-  // Prefer metadata lookup (exact match, survives schema changes), fall back
-  // to last_call_id lookup so we still match if metadata didn't round-trip.
   const reminder = reminderJobIdFromMeta
     ? await prisma.reminder_jobs.findUnique({
         where: { id: reminderJobIdFromMeta },
@@ -50,36 +57,46 @@ export async function handleVapiEndOfCallReport(message: any) {
     return;
   }
 
-  const noAnswer = isNoAnswerEndedReason(endedReason);
+  const answered = wasCallAnswered(endedReason);
   console.log(
     `[end-of-call] reminder=${reminder.id} status=${reminder.status} ` +
-      `endedReason=${endedReason} noAnswer=${noAnswer}`
+      `endedReason=${endedReason} answered=${answered}`
   );
 
-  if (!noAnswer) {
-    // Someone picked up. Whether they actually booked is the agent's problem;
-    // for the reminder pipeline, the human-touched-it threshold is enough.
-    await prisma.reminder_jobs.update({
-      where: { id: reminder.id },
+  if (answered) {
+    // human_reached only fires from the in-flight call states. If the
+    // reminder is already terminal (human_reached, sms_sent, failed), the
+    // updateMany is a 0-row no-op and we don't overwrite.
+    await prisma.reminder_jobs.updateMany({
+      where: {
+        id: reminder.id,
+        status: { in: [REMINDER_STATUS.Call1Placed, REMINDER_STATUS.Call2Placed] },
+      },
       data: {
-        status: 'confirmed',
-        last_call_status: endedReason ?? 'completed',
+        status: REMINDER_STATUS.HumanReached,
+        last_call_status: endedReason ?? 'answered',
         updated_at: new Date(),
       },
     });
     return;
   }
 
-  // No-answer path. Branch on which attempt this was.
-  if (reminder.status === 'call_1_placed') {
-    await prisma.reminder_jobs.update({
-      where: { id: reminder.id },
+  // No-answer path: branch on which attempt we're on.
+  if (reminder.status === REMINDER_STATUS.Call1Placed) {
+    const updated = await prisma.reminder_jobs.updateMany({
+      where: { id: reminder.id, status: REMINDER_STATUS.Call1Placed },
       data: {
-        status: 'call_1_no_answer',
+        status: REMINDER_STATUS.Call1NoAnswer,
         last_call_status: endedReason ?? 'no-answer',
         updated_at: new Date(),
       },
     });
+    if (updated.count !== 1) {
+      console.log(
+        `[end-of-call] reminder=${reminder.id} call_1 transition lost a race — not enqueuing retry`
+      );
+      return;
+    }
     await enqueueCallAttempt2(
       {
         reminderJobId: reminder.id,
@@ -87,33 +104,36 @@ export async function handleVapiEndOfCallReport(message: any) {
         customerId: reminder.customer_id,
         petId: reminder.pet_id,
       },
-      RETRY_DELAY_MS
+      getRetryDelayMs()
     );
     console.log(
-      `[end-of-call] enqueued call-attempt-2 for reminder=${reminder.id} ` +
-        `(fires in ${RETRY_DELAY_MS}ms)`
+      `[end-of-call] enqueued call-attempt-2 for reminder=${reminder.id}`
     );
     return;
   }
 
-  if (reminder.status === 'call_2_placed') {
-    await prisma.reminder_jobs.update({
-      where: { id: reminder.id },
+  if (reminder.status === REMINDER_STATUS.Call2Placed) {
+    const updated = await prisma.reminder_jobs.updateMany({
+      where: { id: reminder.id, status: REMINDER_STATUS.Call2Placed },
       data: {
-        status: 'call_2_no_answer',
+        status: REMINDER_STATUS.Call2NoAnswer,
         last_call_status: endedReason ?? 'no-answer',
         updated_at: new Date(),
       },
     });
+    if (updated.count !== 1) {
+      console.log(
+        `[end-of-call] reminder=${reminder.id} call_2 transition lost a race — not enqueuing SMS`
+      );
+      return;
+    }
     await enqueueSendSms({
       reminderJobId: reminder.id,
       vaccinationId: reminder.vaccination_id,
       customerId: reminder.customer_id,
       petId: reminder.pet_id,
     });
-    console.log(
-      `[end-of-call] enqueued send-sms for reminder=${reminder.id}`
-    );
+    console.log(`[end-of-call] enqueued send-sms for reminder=${reminder.id}`);
     return;
   }
 
