@@ -16,7 +16,7 @@ export const NAME = 'reschedule_appointment';
 export const AUDIENCES = ['known'] as const; // unknown callers don't have confirmation IDs to act on
 
 export interface RescheduleAppointmentArgs {
-  confirmation_id: number;
+  confirmation_id: number;  
   new_scheduled_at: string; // ISO 8601
 }
 

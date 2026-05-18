@@ -66,15 +66,10 @@ export async function handler(
     return `Looks like you're already on file with us as ${existing.name}. What can I help with today?`;
   }
 
-  // Light input sanity-check — the LLM is mostly reliable but trust nothing.
-  // Cap each string at 100 chars to defend against pathological transcripts
-  // (e.g., the model "completes" a half-heard sentence into a 2 KB string).
-  const cap = (s: string | undefined, max = 100) =>
-    (s ?? '').trim().slice(0, max);
-  const name = cap(args.name);
-  const petName = cap(args.pet_name);
-  const petSpecies = cap(args.pet_species).toLowerCase();
-  const petBreed = args.pet_breed ? cap(args.pet_breed) : null;
+  const name = (args.name ?? '').trim();
+  const petName = (args.pet_name ?? '').trim();
+  const petSpecies = (args.pet_species ?? '').trim().toLowerCase();
+  const petBreed = args.pet_breed?.trim() || null;
   if (!name || !petName || !petSpecies) {
     return `I'm missing a couple of details — could you tell me your full name, your pet's name, and what kind of pet (dog, cat, etc.)?`;
   }

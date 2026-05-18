@@ -1,70 +1,86 @@
 # Vet Voice Agent with Memory
 
-> Backend for the YT video: *"She didn't tell it her name."* AI receptionist for Brookside Animal Hospital that recognizes callers by phone number and greets them with their pet's context — before they say a word.
+> AI receptionist for a fictional vet clinic (Brookside Animal Hospital) that recognizes callers by phone number and greets them with their pet's context — before they say a word. Companion repo for the YT video *"She didn't tell it her name."*
+
+When the phone rings, the backend looks up the caller in Postgres, builds a personalized Vapi assistant config on the fly (first message + system prompt + tool set), and hands it back to Vapi before the call connects. The agent can also **book, reschedule, and cancel appointments**, and **register brand-new callers** — all via Vapi tool calls that hit this same backend.
 
 ```
 vet-voice-agent-memory/
-├── backend/                 # Express + TypeScript API server
+├── backend/
 │   ├── src/
-│   │   ├── index.ts         # Express app entry
-│   │   ├── db.ts            # Neon connection
-│   │   ├── lookup.ts        # Caller-by-phone lookup
-│   │   ├── assistant.ts     # Builds the personalized Vapi assistant config
-│   │   └── routes/vapi.ts   # POST /api/vapi/assistant-request webhook
-│   ├── scripts/db-setup.ts  # Runs schema + seed against Neon
-│   ├── package.json
-│   ├── tsconfig.json
-│   └── .env                 # DATABASE_URL (already filled in)
-├── db/
-│   ├── schema.sql           # Tables: customers, pets, medications, vaccinations, visits, appointments
-│   └── seed.sql             # 4 demo customers, 5 pets, rich context
-└── docs/
-    ├── vapi-config.md       # How to wire your Vapi number to this backend (with ngrok)
-    └── demo-script.md       # Scenario script for filming the 3 demo calls
+│   │   ├── index.ts             # Express entry
+│   │   ├── db.ts                # Prisma + Neon adapter
+│   │   ├── lookup.ts            # Caller-by-phone lookup → CallerContext
+│   │   ├── assistant.ts         # Builds the per-call Vapi assistant config
+│   │   ├── config.ts            # Voice / transcriber / model constants
+│   │   ├── routes/vapi.ts       # /assistant-request, /tool-call, /events
+│   │   ├── prompts/             # System prompts + first-message templates
+│   │   └── tools/               # book / reschedule / cancel / register
+│   ├── scripts/db-setup.ts      # Resets schema + reseeds the demo data
+│   ├── prisma/schema.prisma
+│   └── .env.example
+└── db/
+    ├── schema.sql               # customers, pets, medications, vaccinations, visits, appointments
+    └── seed.sql                 # 4 demo callers + 5 pets with rich context
 ```
-
-No frontend yet. If you want a Vite + React admin UI to view/edit the data on camera, ask Garvis to scaffold one.
 
 ## Prerequisites
 
-- **Bun** ≥ 1.3 — install via https://bun.sh (`curl -fsSL https://bun.sh/install | bash` or PowerShell variant on Windows)
-- **ngrok** — already on your PATH
-- **Postgres connection string** — Neon free-tier URL in `backend/.env`
+- **[Bun](https://bun.sh)** ≥ 1.3 — runs TypeScript natively, auto-loads `.env`, no build step
+- **[ngrok](https://ngrok.com/download)** — to expose your local server so Vapi can reach it
+- **A Postgres database** — easiest path is a free [Neon](https://neon.tech) project (the connection string goes in `.env`)
+- **A [Vapi](https://vapi.ai) account with a phone number** — ~$2/mo for the number, plus per-minute call cost
 
-## Quick start
+## Setup
 
-### 1. Install + DB setup (one-time)
+### 1. Clone + configure env
 
 ```sh
-cd backend
+git clone https://github.com/NaderTate/vet-voice-agent-memory.git
+cd vet-voice-agent-memory/backend
+cp .env.example .env
+```
+
+Edit `backend/.env`:
+
+```
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DB?sslmode=require
+PORT=3000
+PUBLIC_BASE_URL=https://your-ngrok-subdomain.ngrok-free.app
+```
+
+- `DATABASE_URL` — paste from Neon (or any Postgres provider)
+- `PUBLIC_BASE_URL` — your ngrok HTTPS URL; Vapi posts tool calls back to `${PUBLIC_BASE_URL}/api/vapi/tool-call`. **Update this every time ngrok restarts** (free-tier URLs are not stable)
+
+### 2. Install + seed the DB
+
+```sh
 bun install
 bun run db:setup     # drops + recreates tables, seeds 4 customers / 5 pets
 ```
 
-`.env` already has the Neon `DATABASE_URL` baked in. Bun auto-loads it — no `dotenv` needed. If you want a different DB, edit `backend/.env`.
-
-### 2. Run the backend
+### 3. Run the backend
 
 ```sh
-cd backend
-bun run dev          # bun --watch — hot-reload on save, no build step
+bun run dev          # bun --watch — hot-reload on save
 ```
 
-You'll see:
+You should see:
 
 ```
 [backend] listening on http://localhost:3000
 [backend] expose with ngrok: ngrok http 3000
+[vapi] tools registered: book_appointment, reschedule_appointment, cancel_appointment, register_new_customer
 ```
 
-Test it:
+Quick smoke test:
 
 ```sh
 curl http://localhost:3000/
 # {"service":"Brookside Vet — Voice Agent Demo","endpoints":{...}}
 ```
 
-### 3. Expose via ngrok
+### 4. Expose via ngrok
 
 In a second terminal:
 
@@ -72,30 +88,30 @@ In a second terminal:
 ngrok http 3000
 ```
 
-Copy the `https://...ngrok-free.app` URL. **Important:** free-tier URLs change on every restart — re-paste into Vapi each time.
+Copy the `https://...ngrok-free.app` URL into `PUBLIC_BASE_URL` in `.env`. Bun's `--watch` will pick up the change automatically.
 
-### 4. Wire Vapi → your backend
+### 5. Wire Vapi → your backend
 
-Full step-by-step in `docs/vapi-config.md`. The short version:
+In the Vapi dashboard:
 
-1. Vapi dashboard → Phone Numbers → buy a number ($2/mo)
-2. Click the number → find **"Assistant Request URL"** field
+1. **Phone Numbers → buy a number**
+2. Open the number's settings → find **"Assistant Request URL"**
 3. Paste: `https://YOUR-NGROK-URL.ngrok-free.app/api/vapi/assistant-request`
 4. Save
 
-No static assistant needed. The backend builds a fresh personalized assistant per inbound call.
+You don't create a static assistant in the Vapi UI — the backend returns a fresh personalized assistant config per inbound call (different first message, system prompt, and tools depending on whether the caller is known).
 
-### 5. Make a test call
+### 6. Make a test call
 
-Use Vapi's web call simulator with one of the seed phone numbers as "From":
+Use Vapi's web call simulator with one of the seed phone numbers as the "From" number:
 
-| Phone           | Caller         | Why this persona |
+| Phone           | Caller         | What's interesting |
 |---|---|---|
-| **+15551001001**| Sarah Chen     | **Cold open clip — recent visit + active meds + vaccine due** |
+| **+15551001001**| Sarah Chen     | **Recent visit + active meds + vaccine due** — the headline demo |
 | +15551002002    | Marcus Johnson | Multi-pet — agent picks between Whiskers and Mochi |
-| +15551003003    | Linda Rodriguez| Senior dog with chronic meds — depth-of-memory beat |
-| +15551004004    | Ahmed Hassan   | Rabbit (less common species — adds variety) |
-| _any other_     | unknown        | Graceful fallback — "who am I speaking with?" |
+| +15551003003    | Linda Rodriguez| Senior dog with chronic meds |
+| +15551004004    | Ahmed Hassan   | Rabbit — less common species |
+| _any other_     | unknown        | Graceful fallback — "who am I speaking with?" + offers to register |
 
 Watch the backend logs:
 
@@ -105,7 +121,7 @@ Watch the backend logs:
 
 That's the lookup happening *before* Vapi connects the call. The `firstMessage` is built from this lookup and is the first thing the caller hears.
 
-## How the magic works
+## How it works
 
 ```
 [Caller dials Vapi number]
@@ -114,51 +130,64 @@ That's the lookup happening *before* Vapi connects the call. The `firstMessage` 
         ↓
 [Backend extracts caller's phone from message.customer.number]
         ↓
-[Backend queries Neon: customers + pets + meds + vaccinations + recent visits]
+[Backend queries Postgres: customers + pets + meds + vaccinations + recent visits + upcoming appointments]
         ↓
-[Backend builds personalized assistant: firstMessage, system prompt, voice]
+[Backend builds personalized assistant: firstMessage, system prompt, tool set]
         ↓
-[Backend returns { assistant: {...} }]
+[Backend returns { assistant: {...} } to Vapi]
         ↓
 [Vapi connects the call — agent's first words: "Hi Sarah, is this about Bailey?"]
+        ↓
+[During the call: agent invokes tools → Vapi POSTs to /api/vapi/tool-call → backend writes to DB → returns natural-language result]
 ```
 
-Total time from dial to first word: ~1.5–2 seconds (Vapi telephony hop + your lookup + LLM warm-up). The lookup itself is sub-300ms with Neon in `us-east-1`.
+Total time from dial to first word is ~1.5–2 seconds (Vapi telephony hop + DB lookup + LLM warm-up). The lookup itself is sub-300ms with Neon in `us-east-1`.
+
+## Tools the agent can call
+
+All four tools live in `backend/src/tools/` and are auto-registered via `tools/index.ts`. Each is gated by **audience** (`known` or `unknown` caller) so the agent never sees tools that don't apply to the current call.
+
+| Tool                      | Audience  | What it does |
+|---|---|---|
+| `book_appointment`        | known     | Schedules a new visit. Validates clinic hours, suggests alternates if the slot is taken. Can inline-register a new pet on an existing account (e.g., "I just got a puppy"). |
+| `reschedule_appointment`  | known     | Moves an existing appointment by confirmation ID. |
+| `cancel_appointment`      | known     | Cancels an existing appointment by confirmation ID. |
+| `register_new_customer`   | unknown   | First-time caller flow — creates a customer row + their first pet. |
 
 ## Stack
 
-- **Runtime + package manager:** Bun 1.3 (runs TypeScript natively, auto-loads `.env`, no `tsx`/`dotenv` needed)
-- **Server:** Express 4 (boring on purpose — easy to extend with middleware later)
-- **Dev:** `bun --watch src/index.ts` — hot-reload on save, no build step
-- **DB:** Postgres on Neon (serverless, free tier, connection string in `.env`)
-- **DB driver:** `@neondatabase/serverless` (`Pool` for raw multi-statement SQL setup, `neon()` tagged template for app queries)
-- **Voice:** Vapi (Deepgram Nova-3 STT + GPT-4o-mini LLM + Vapi Elliot TTS — ~$0.09/min)
+- **Runtime:** Bun 1.3 (TypeScript native, `.env` auto-loaded, no `tsx`/`dotenv` needed)
+- **Server:** Express 4
+- **Dev loop:** `bun --watch src/index.ts` — hot-reload, no build step
+- **DB:** Postgres via Prisma 7 + `@prisma/adapter-neon` (works on any Postgres, optimized for Neon)
+- **Voice stack (configurable in `src/config.ts`):**
+  - **STT:** Deepgram Nova-3
+  - **LLM:** OpenAI `gpt-4o-mini`
+  - **TTS:** ElevenLabs (Charlotte voice, `eleven_multilingual_v2`)
 
-## Cost per call (with the recommended stack)
+Switching any of these is a one-line change in `src/config.ts` — Vapi handles the provider plumbing.
 
-| Component | $/min |
+## Customizing the demo
+
+- **Different clinic / persona** — edit the prompt templates in `backend/src/prompts/`
+- **Different voice** — change `VOICE` in `backend/src/config.ts` (any Vapi-supported provider works)
+- **Different seed data** — edit `db/seed.sql`, then `bun run db:setup`
+- **Add a tool** — drop a new file in `backend/src/tools/` exporting `NAME`, `AUDIENCES`, `definition()`, and `handler()`, then add it to the `toolList` in `tools/index.ts`. The dispatcher routes by name automatically.
+
+## Approximate cost per call
+
+With the default stack (Deepgram Nova-3 + GPT-4o-mini + ElevenLabs):
+
+| Component                  | $/min    |
 |---|---|
-| Deepgram Nova-3 transcription | $0.01 |
-| GPT-4o-mini | ~$0.015 |
-| Vapi Elliot voice | $0.02 |
-| Vapi platform fee | ~$0.05 |
-| **Total** | **~$0.09** |
+| Deepgram Nova-3 STT        | ~$0.01   |
+| GPT-4o-mini                | ~$0.015  |
+| ElevenLabs TTS             | ~$0.10   |
+| Vapi platform fee          | ~$0.05   |
+| **Total**                  | **~$0.18** |
 
-A 5-min test call ≈ **$0.45**. Top up Vapi to $30+ before filming day.
+Swap ElevenLabs for Vapi's built-in voices (`Elliot`, `Cole`) to cut TTS to ~$0.02/min if cost matters more than voice quality.
 
-## What's NOT in v1
+## License
 
-- No appointment booking tool (agent says "let me check the calendar" but doesn't write anything back)
-- No human-transfer (agent says "let me get Dr. Patel" but doesn't transfer)
-- No frontend admin UI (data lives in Postgres only)
-- No call-end webhook handling (you can add it at `POST /api/vapi/events` — route is stubbed and logs incoming events)
-
-These are deliberate. The video is about the **memory feature**, not a full receptionist replacement. Adding tools/transfers would dilute the focus and bloat the runtime past the 12-13 min sweet spot.
-
-## Filming
-
-See `docs/demo-script.md` for:
-- The exact "Hi Sarah, is this about Bailey?" cold-open script
-- Three full call scenarios (Sarah, Marcus, Linda) + the unknown-caller fallback
-- A 12-13 min recommended video structure
-- Pre-shoot practice checklist
+MIT — do whatever you want with it. Attribution appreciated but not required.

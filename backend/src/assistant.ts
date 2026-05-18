@@ -6,27 +6,7 @@ import {
   buildUnknownCallerSystemPrompt,
   UNKNOWN_CALLER_FIRST_MESSAGE,
 } from './prompts/index.js';
-
-// ─── Vapi runtime config (voice / transcriber / model) ──────────────────────
-//
-// Voice: ElevenLabs Charlotte (warm, female). eleven_multilingual_v2 is the
-// higher-fidelity model — it survives PSTN's 8 kHz downsample better than
-// turbo or flash. Style 0.3 keeps consonants crisp on phone audio.
-
-const VOICE = {
-  provider: '11labs',
-  voiceId: '6fZce9LFNG3iEITDfqZZ',
-  model: 'eleven_multilingual_v2',
-  stability: 0.5,
-  similarityBoost: 0.8,
-  style: 0.3,
-  useSpeakerBoost: true,
-  optimizeStreamingLatency: 1,
-};
-
-const TRANSCRIBER = { provider: 'deepgram', model: 'nova-3', language: 'en' };
-const MODEL_PROVIDER = 'openai';
-const MODEL_NAME = 'gpt-4o-mini';
+import { VOICE, TRANSCRIBER, MODEL_PROVIDER, MODEL_NAME } from './config.js';
 
 function getPublicBaseUrl(): string {
   const url = process.env.PUBLIC_BASE_URL;
@@ -43,38 +23,42 @@ function getPublicBaseUrl(): string {
  * Two branches based on whether the caller's phone matched a customer record.
  * All prompt text lives in `./prompts/` — this file is pure orchestration.
  */
+const SHARED = {
+  voice: VOICE,
+  transcriber: TRANSCRIBER,
+  maxDurationSeconds: 600,
+  model: {
+    provider: MODEL_PROVIDER,
+    model: MODEL_NAME,
+  },
+};
+
 export function buildAssistant(context: CallerContext | null) {
   const publicBaseUrl = getPublicBaseUrl();
 
   if (!context) {
     return {
+      ...SHARED,
       name: 'Brookside Vet — new caller',
       firstMessage: UNKNOWN_CALLER_FIRST_MESSAGE,
       model: {
-        provider: MODEL_PROVIDER,
-        model: MODEL_NAME,
+        ...SHARED.model,
         messages: [{ role: 'system', content: buildUnknownCallerSystemPrompt() }],
         tools: buildAllToolDefinitions(publicBaseUrl, 'unknown'),
       },
-      voice: VOICE,
-      transcriber: TRANSCRIBER,
-      maxDurationSeconds: 600,
     };
   }
 
   const firstName = context.customer.name.split(' ')[0];
 
   return {
+    ...SHARED,
     name: `Brookside Vet — ${firstName}`,
     firstMessage: buildKnownCallerFirstMessage(context),
     model: {
-      provider: MODEL_PROVIDER,
-      model: MODEL_NAME,
+      ...SHARED.model,
       messages: [{ role: 'system', content: buildKnownCallerSystemPrompt(context) }],
       tools: buildAllToolDefinitions(publicBaseUrl, 'known'),
     },
-    voice: VOICE,
-    transcriber: TRANSCRIBER,
-    maxDurationSeconds: 600,
   };
 }
