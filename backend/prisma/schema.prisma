@@ -85,3 +85,21 @@ model visits {
 
   @@index([pet_id], map: "idx_visits_pet_id")
 }
+
+model reminder_jobs {
+  id               Int      @id @default(autoincrement())
+  vaccination_id   Int      @unique
+  customer_id      Int
+  pet_id           Int
+  status           String   @default("pending")
+  attempt_count    Int      @default(0)
+  last_call_id     String?
+  last_call_status String?
+  scheduled_for    DateTime @db.Timestamptz(6)
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([vaccination_id], map: "idx_reminder_jobs_vaccination")
+  @@index([status], map: "idx_reminder_jobs_status")
+  @@index([last_call_id], map: "idx_reminder_jobs_last_call_id")
+}

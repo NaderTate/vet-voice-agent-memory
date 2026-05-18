@@ -1,6 +1,7 @@
 -- Brookside Animal Hospital — vet voice-agent demo schema
 -- Drops + recreates so re-running the seed is idempotent.
 
+DROP TABLE IF EXISTS reminder_jobs CASCADE;
 DROP TABLE IF EXISTS appointments CASCADE;
 DROP TABLE IF EXISTS visits CASCADE;
 DROP TABLE IF EXISTS vaccinations CASCADE;
@@ -76,3 +77,26 @@ CREATE TABLE appointments (
 );
 
 CREATE INDEX idx_appointments_pet_id ON appointments(pet_id);
+
+-- ─── Part 2: outbound vaccine-reminder pipeline ──────────────────────────
+-- One row per vaccination we're going to call about. We track call attempts
+-- + Vapi call_id so the end-of-call webhook can locate the right job and
+-- decide whether to enqueue a retry / SMS fallback.
+CREATE TABLE reminder_jobs (
+  id SERIAL PRIMARY KEY,
+  vaccination_id INT NOT NULL UNIQUE REFERENCES vaccinations(id) ON DELETE CASCADE,
+  customer_id INT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  pet_id INT NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+  -- pending | call_1_placed | call_1_no_answer | call_2_placed | call_2_no_answer | sms_sent | confirmed | failed
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempt_count INT NOT NULL DEFAULT 0,
+  last_call_id TEXT,
+  last_call_status TEXT,
+  scheduled_for TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_reminder_jobs_vaccination ON reminder_jobs(vaccination_id);
+CREATE INDEX idx_reminder_jobs_status ON reminder_jobs(status);
+CREATE INDEX idx_reminder_jobs_last_call_id ON reminder_jobs(last_call_id);

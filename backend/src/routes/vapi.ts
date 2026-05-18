@@ -3,6 +3,7 @@ import { lookupCaller } from '../lookup.js';
 import { buildAssistant } from '../assistant.js';
 import { dispatchToolCall, toolNames } from '../tools/index.js';
 import { findCustomerByPhone } from '../tools/shared.js';
+import { handleVapiEndOfCallReport } from '../reminders/handleEndOfCallReport.js';
 
 export const vapiRouter = Router();
 
@@ -100,9 +101,22 @@ vapiRouter.post('/tool-call', async (req, res) => {
 });
 
 // Catch-all events webhook — useful for logging call lifecycle (call-end, etc.)
-vapiRouter.post('/events', (req, res) => {
+// Also drives the Part-2 outbound-reminder retry pipeline: when a reminder
+// call ends with no-answer, we enqueue the next attempt (call-2 or SMS).
+vapiRouter.post('/events', async (req, res) => {
   const messageType = req.body?.message?.type;
   console.log(`[vapi] event: ${messageType}`);
+
+  if (messageType === 'end-of-call-report') {
+    try {
+      await handleVapiEndOfCallReport(req.body?.message);
+    } catch (err) {
+      console.error('[vapi/events] end-of-call-report handler failed:', err);
+      // Don't 500 — Vapi will retry, and we don't want it hammering us if our
+      // DB is briefly down. Log + ack.
+    }
+  }
+
   res.json({ ok: true });
 });
 

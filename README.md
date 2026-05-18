@@ -188,6 +188,136 @@ With the default stack (Deepgram Nova-3 + GPT-4o-mini + ElevenLabs):
 
 Swap ElevenLabs for Vapi's built-in voices (`Elliot`, `Cole`) to cut TTS to ~$0.02/min if cost matters more than voice quality.
 
+## Part 2: outbound vaccine reminders
+
+> Branch: `part-2/outbound-reminders` (not merged into `main`, which only contains the Part 1 inbound demo).
+
+When a vaccination is due, the clinic doesn't wait for the owner to call. It calls them. This branch adds an outbound reminder pipeline:
+
+1. **1 day before** `vaccinations.next_due`, the agent places an outbound call.
+2. **If no answer**, it retries 1 hour later.
+3. **If still no answer**, it sends an SMS fallback.
+
+### Why BullMQ + Redis, not a polling cron
+
+The naive design is `setInterval(scanDueAppointments, 60_000)` and you scan the DB every minute. It works for a demo, but it has problems: the worker doesn't know about jobs unless it polls, retries need state stored somewhere, and "in 1 hour" is awkward to express.
+
+BullMQ + Redis handles all three for free:
+
+- **Delayed jobs.** `queue.add('call-attempt-1', payload, { delay: msUntilFire })` and Redis holds the job until exactly that moment. No polling.
+- **Retries-as-jobs.** The 1-hour wait between attempt 1 and attempt 2 is a job with `delay: 3_600_000`, scheduled by the end-of-call webhook when Vapi reports no-answer.
+- **Persistence.** If the server restarts, Redis still has the delayed jobs. BullMQ also exposes `jobId` for dedup — re-running the scanner can't double-enqueue.
+
+### Architecture
+
+```
+[Server boots]
+  -> scanAndEnqueue() finds vaccinations with next_due in next 14 days
+  -> for each, create reminder_jobs row + enqueue 'call-attempt-1'
+       delay = (next_due - REMINDER_LEAD_HOURS) - now
+       jobId = vacc-${vaccination_id}-call-1  (deterministic, dedup-safe)
+
+[1 day before due, BullMQ wakes the job]
+  -> worker pulls call-attempt-1
+  -> POST https://api.vapi.ai/call  (Vapi outbound, with metadata.reminderJobId)
+  -> store call_id, set status=call_1_placed
+
+[Vapi calls our /api/vapi/events with end-of-call-report]
+  -> handleVapiEndOfCallReport() reads endedReason
+  -> if no-answer:
+       set status=call_1_no_answer
+       enqueue 'call-attempt-2' with delay=RETRY_DELAY_MS (default 1h)
+     else:
+       set status=confirmed
+
+[1 hour later, BullMQ wakes call-attempt-2]
+  -> same flow, status=call_2_placed
+
+[Vapi end-of-call-report again]
+  -> if no-answer:
+       enqueue 'send-sms' (no delay)
+     else:
+       set status=confirmed
+
+[Worker pulls send-sms]
+  -> Twilio messages.create({ to, from, body })
+  -> set status=sms_sent
+```
+
+One BullMQ queue, three job types. The worker dispatches by `job.name`.
+
+### Setup
+
+```sh
+# 1. Redis. On Windows we use Memurai (Redis-compatible). Default port 6379.
+#    macOS: brew install redis && brew services start redis
+#    Linux: docker compose up redis  (or your distro's package)
+
+# 2. Add credentials to backend/.env (see .env.example for the full list):
+#    REDIS_URL=redis://localhost:6379
+#    TWILIO_ACCOUNT_SID=ACxxxxx...
+#    TWILIO_AUTH_TOKEN=...
+#    TWILIO_SMS_FROM=+15551234567
+#    VAPI_API_KEY=...
+#    VAPI_PHONE_NUMBER_ID=phn_...
+#    RETRY_DELAY_MS=3600000   # 1h prod, drop to 15000 for filming
+#    REMINDER_LEAD_HOURS=24   # 24h before next_due
+
+# 3. Re-run db:setup once to create the new reminder_jobs table.
+bun run db:setup
+
+# 4. Run web server + worker in two terminals.
+bun run dev      # terminal 1: Express + boot-time scan
+bun run worker   # terminal 2: BullMQ worker
+
+# 5. Update Vapi: the assistant-request webhook is the same. The end-of-call
+#    webhook is also the same (POST /api/vapi/events). No new endpoints.
+```
+
+### Filming the full chain
+
+Default delays are too long for a demo (1 day + 1 hour). Override in `.env`:
+
+```
+REMINDER_LEAD_HOURS=0
+RETRY_DELAY_MS=15000
+```
+
+Then:
+
+```sh
+# Seeds Sarah Chen / Bailey / Rabies to fire ~2 minutes from now.
+# Worker should be running in another terminal.
+bun run demo:seed-reminder
+```
+
+The script bumps `vaccinations.next_due` so the lead-time offset lands in the near future, wipes any prior `reminder_jobs` row, and runs the scanner. You should see the worker log a call placement within minutes.
+
+### Files added in this branch
+
+```
+backend/
+├── src/
+│   ├── queue/
+│   │   ├── connection.ts             # ioredis client
+│   │   ├── reminderQueue.ts          # BullMQ queue + add helpers + deterministic jobIds
+│   │   └── reminderWorker.ts         # consumer for all 3 job types
+│   ├── scheduler/
+│   │   └── scanAndEnqueue.ts         # find due vaccinations, create rows, enqueue
+│   ├── reminders/
+│   │   ├── messages.ts               # first-message + system-prompt + SMS copy
+│   │   └── handleEndOfCallReport.ts  # webhook handler: decides retry vs SMS vs done
+│   └── services/
+│       ├── vapiOutbound.ts           # POST /call, no-answer endedReason classifier
+│       └── twilio.ts                 # SMS sender (calls go through Vapi)
+└── scripts/
+    ├── run-worker.ts                 # bun run worker
+    ├── scan-reminders.ts             # bun run scan
+    └── seed-demo-reminder.ts         # bun run demo:seed-reminder
+db/schema.sql                         # + reminder_jobs table
+backend/prisma/schema.prisma          # + reminder_jobs model
+```
+
 ## License
 
 MIT. Do whatever you want with it. Attribution appreciated but not required.

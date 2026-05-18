@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",
+    "worker": "bun --watch scripts/run-worker.ts",
+    "scan": "bun scripts/scan-reminders.ts",
+    "demo:seed-reminder": "bun scripts/seed-demo-reminder.ts",
     "db:setup": "bun scripts/db-setup.ts"
   },
   "dependencies": {
@@ -13,8 +16,11 @@
     "@prisma/adapter-neon": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "@types/ws": "^8.18.1",
+    "bullmq": "^5.76.10",
     "express": "^4.21.2",
+    "ioredis": "^5.10.1",
     "prisma": "^7.8.0",
+    "twilio": "^6.0.2",
     "ws": "^8.20.0"
   },
   "devDependencies": {
