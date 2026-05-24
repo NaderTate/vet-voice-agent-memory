@@ -1,6 +1,7 @@
-import { Queue, JobsOptions } from 'bullmq';
+import { Queue } from 'bullmq';
 import { redisConnection } from './connection.js';
 
+// Name of the BullMQ queue. Producer and worker must use the same string.
 export const REMINDER_QUEUE_NAME = 'outbound-reminders';
 
 // Three job types ride on one queue. Worker dispatches by job name.
@@ -9,6 +10,7 @@ export type ReminderJobName =
   | 'call-attempt-2'
   | 'send-sms';
 
+// Payload every job carries — enough IDs to load the full context from the DB.
 export interface ReminderJobData {
   reminderJobId: number;       // PK of our reminder_jobs row
   vaccinationId: number;
@@ -16,6 +18,7 @@ export interface ReminderJobData {
   petId: number;
 }
 
+// Queue handle. defaultJobOptions apply to every enqueue unless overridden.
 export const reminderQueue = new Queue<ReminderJobData, void, ReminderJobName>(
   REMINDER_QUEUE_NAME,
   {
@@ -49,40 +52,36 @@ export function smsJobId(vaccinationId: number) {
   return `vacc-${vaccinationId}-sms`;
 }
 
+// Schedule the first call. delay = scheduledFor - now, clamped to >= 0
+// (BullMQ rejects negative delays).
 export async function enqueueCallAttempt1(
   data: ReminderJobData,
   scheduledFor: Date,
-  opts: JobsOptions = {}
 ) {
   const delay = Math.max(0, scheduledFor.getTime() - Date.now());
   return reminderQueue.add('call-attempt-1', data, {
-    ...opts,
     delay,
     jobId: callAttempt1JobId(data.vaccinationId),
   });
 }
 
+// Schedule the retry call N ms after no-answer.
 export async function enqueueCallAttempt2(
   data: ReminderJobData,
   delayMs: number,
-  opts: JobsOptions = {}
 ) {
   // Guard against poisoned env values (NaN, Infinity, negative).
   const safeDelay =
     Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 60 * 60 * 1000;
   return reminderQueue.add('call-attempt-2', data, {
-    ...opts,
     delay: safeDelay,
     jobId: callAttempt2JobId(data.vaccinationId),
   });
 }
 
-export async function enqueueSendSms(
-  data: ReminderJobData,
-  opts: JobsOptions = {}
-) {
+// Schedule the SMS fallback. No delay — fires as soon as the worker picks it up.
+export async function enqueueSendSms(data: ReminderJobData) {
   return reminderQueue.add('send-sms', data, {
-    ...opts,
     jobId: smsJobId(data.vaccinationId),
   });
 }

@@ -18,6 +18,19 @@ export function formatDateInClinicTz(d: Date): string {
   });
 }
 
+// For Prisma `@db.Date` columns (e.g. vaccinations.next_due). Postgres DATE
+// has no time, but Prisma surfaces it as UTC-midnight on the calendar day.
+// Formatting that instant in CLINIC_TIMEZONE would shift back to the previous
+// day, so we read the UTC parts and render the date as-stored.
+export function formatCalendarDate(d: Date): string {
+  return d.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 export function formatTimeInClinicTz(d: Date): string {
   return d.toLocaleTimeString('en-US', {
     hour: 'numeric',

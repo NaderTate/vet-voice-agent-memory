@@ -16,7 +16,13 @@
 //   bun scripts/seed-demo-reminder.ts --pet Mochi --vaccine FVRCP --minutes-out 1
 
 import { prisma } from '../src/db.js';
-import { enqueueCallAttempt1 } from '../src/queue/reminderQueue.js';
+import {
+  enqueueCallAttempt1,
+  reminderQueue,
+  callAttempt1JobId,
+  callAttempt2JobId,
+  smsJobId,
+} from '../src/queue/reminderQueue.js';
 import { REMINDER_STATUS } from '../src/reminders/status.js';
 
 interface Args {
@@ -25,6 +31,7 @@ interface Args {
   minutesOut: number;
 }
 
+// Minimal --flag value parser, no dependencies.
 function parseArgs(): Args {
   const argv = process.argv.slice(2);
   const args: Args = {
@@ -47,6 +54,7 @@ function parseArgs(): Args {
 async function main() {
   const args = parseArgs();
 
+  // Resolve the pet + its owner + vaccine list in one query.
   const pet = await prisma.pets.findFirst({
     where: { name: args.petName },
     include: { vaccinations: true, customers: true },
@@ -54,6 +62,7 @@ async function main() {
   if (!pet) throw new Error(`No pet named ${args.petName}`);
   if (!pet.customers) throw new Error(`Pet ${args.petName} has no owner`);
 
+  // Match the requested vaccine row case-insensitively.
   const vacc = pet.vaccinations.find(
     (v) => v.vaccine_name.toLowerCase() === args.vaccineName.toLowerCase()
   );
@@ -63,6 +72,7 @@ async function main() {
     );
   }
 
+  // Exact moment we want the worker to fire the call.
   const scheduledFor = new Date(Date.now() + args.minutesOut * 60 * 1000);
 
   // Bump next_due to tomorrow so the system prompt has a believable date.
@@ -76,6 +86,19 @@ async function main() {
   // Wipe any prior reminder for this vaccination so the seed starts clean.
   await prisma.reminder_jobs.deleteMany({ where: { vaccination_id: vacc.id } });
 
+  // Also wipe stale BullMQ jobs for this vaccination. Without this, a prior
+  // enqueue's deterministic jobId (vacc-${id}-call-1) blocks re-enqueueing —
+  // the new add() silently no-ops and the stale job fires referencing a
+  // deleted reminder row, leaving nothing scheduled for the new row.
+  for (const jobId of [callAttempt1JobId(vacc.id), callAttempt2JobId(vacc.id), smsJobId(vacc.id)]) {
+    const existing = await reminderQueue.getJob(jobId);
+    if (existing) {
+      await existing.remove();
+      console.log(`[seed] removed stale BullMQ job ${jobId}`);
+    }
+  }
+
+  // Fresh tracking row in Pending status.
   const row = await prisma.reminder_jobs.create({
     data: {
       vaccination_id: vacc.id,
@@ -86,6 +109,7 @@ async function main() {
     },
   });
 
+  // Enqueue the call to fire at scheduledFor.
   await enqueueCallAttempt1(
     {
       reminderJobId: row.id,

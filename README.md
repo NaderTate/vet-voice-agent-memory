@@ -206,12 +206,12 @@ BullMQ + Redis handles all three for free:
 
 - **Delayed jobs.** `queue.add('call-attempt-1', payload, { delay: msUntilFire })` and Redis holds the job until exactly that moment. No polling.
 - **Retries-as-jobs.** The 1-hour wait between attempt 1 and attempt 2 is a job with `delay: 3_600_000`, scheduled by the end-of-call webhook when Vapi reports no-answer.
-- **Persistence.** If the server restarts, Redis still has the delayed jobs. BullMQ also exposes `jobId` for dedup — re-running the scanner can't double-enqueue.
+- **Persistence.** If the server restarts, Redis still has the delayed jobs. BullMQ also exposes `jobId` for dedup, so re-running the scanner can't double-enqueue.
 
 ### Architecture
 
 ```
-[Server boots]
+[Server boots, then every REMINDER_SCAN_INTERVAL_MINUTES (default 5 min)]
   -> scanAndEnqueue() finds vaccinations with next_due in next 14 days
   -> for each, create reminder_jobs row + enqueue 'call-attempt-1'
        delay = (next_due - REMINDER_LEAD_HOURS) - now
@@ -285,7 +285,7 @@ Default `RETRY_DELAY_MS=3600000` (1 hour) is too long for a video. Override in `
 RETRY_DELAY_MS=15000
 ```
 
-Then run the seeder directly (not via `bun run` — args after `--` don't forward reliably across runtimes):
+Then run the seeder directly (not via `bun run`, since args after `--` don't forward reliably across runtimes):
 
 ```sh
 # Seeds Sarah Chen / Bailey / Rabies to fire ~2 minutes from now.
@@ -295,7 +295,7 @@ bun scripts/seed-demo-reminder.ts --minutes-out 1     # 1 min
 bun scripts/seed-demo-reminder.ts --pet Mochi --vaccine FVRCP --minutes-out 1
 ```
 
-The seeder writes the `reminder_jobs` row directly with `scheduled_for = now + minutesOut` and enqueues `call-attempt-1` with the matching delay — bypassing the scanner's lead-hours math so the fire time is exact. Watch the worker terminal for the call placement log.
+The seeder writes the `reminder_jobs` row directly with `scheduled_for = now + minutesOut` and enqueues `call-attempt-1` with the matching delay, bypassing the scanner's lead-hours math so the fire time is exact. Watch the worker terminal for the call placement log.
 
 ### Files added in this branch
 

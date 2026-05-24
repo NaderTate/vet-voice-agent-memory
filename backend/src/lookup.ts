@@ -48,7 +48,7 @@ export interface CallerContext {
   upcoming_appointments: UpcomingAppointment[];
 }
 
-// Normalize phone numbers to E.164. Demo assumes US for raw 10-digit input.
+// Normalize phone numbers to E.164.
 export function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
   if (digits.length === 10) return `+1${digits}`;

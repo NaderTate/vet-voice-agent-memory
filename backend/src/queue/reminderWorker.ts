@@ -16,18 +16,22 @@ import {
 } from '../reminders/messages.js';
 import { REMINDER_STATUS, type ReminderStatus } from '../reminders/status.js';
 
+// Hydrated rows for a single job — what we need to compose a call or SMS.
 interface JobContext {
   customer: { id: number; name: string; phone: string };
   pet: { id: number; name: string };
   vaccination: { id: number; vaccine_name: string; next_due: Date };
 }
 
+// One round-trip fetch of all three rows referenced by the job payload.
 async function loadJobContext(data: ReminderJobData): Promise<JobContext> {
   const [customer, pet, vaccination] = await Promise.all([
     prisma.customers.findUnique({ where: { id: data.customerId } }),
     prisma.pets.findUnique({ where: { id: data.petId } }),
     prisma.vaccinations.findUnique({ where: { id: data.vaccinationId } }),
   ]);
+  // If anything was deleted between enqueue and now, the job is stale and not
+  // safe to act on — fail loudly.
   if (!customer || !pet || !vaccination || !vaccination.next_due) {
     throw new Error(
       `[reminder-worker] missing context — customer=${!!customer} pet=${!!pet} ` +
@@ -58,6 +62,7 @@ async function handleCallAttempt(
   job: Job<ReminderJobData, void, ReminderJobName>,
   attempt: 1 | 2
 ) {
+  // Pull the latest reminder state — it may have advanced since enqueue.
   const reminder = await prisma.reminder_jobs.findUnique({
     where: { id: job.data.reminderJobId },
   });
@@ -67,6 +72,7 @@ async function handleCallAttempt(
     );
     return;
   }
+  // Idempotency check: bail if this attempt isn't the right next step anymore.
   if (!isReadyForAttempt(reminder.status, attempt)) {
     console.log(
       `[reminder-worker] reminder ${reminder.id} status=${reminder.status} ` +
@@ -75,9 +81,11 @@ async function handleCallAttempt(
     return;
   }
 
+  // Hydrate the rows and normalize the dial-out number to E.164.
   const ctx = await loadJobContext(job.data);
   const toNumber = normalizePhone(ctx.customer.phone);
 
+  // Build the agent's opening line and system prompt for this attempt.
   const firstMessage = buildFirstMessage({
     customerName: ctx.customer.name,
     petName: ctx.pet.name,
@@ -98,6 +106,7 @@ async function handleCallAttempt(
       `vaccId=${ctx.vaccination.id} (${ctx.vaccination.vaccine_name})`
   );
 
+  // Place the call via Vapi. metadata.reminderJobId lets the webhook find us.
   const result = await placeOutboundCall({
     toNumber,
     firstMessage,
@@ -116,7 +125,7 @@ async function handleCallAttempt(
   const nextStatus: ReminderStatus =
     attempt === 1 ? REMINDER_STATUS.Call1Placed : REMINDER_STATUS.Call2Placed;
 
-  await prisma.reminder_jobs.updateMany({
+  const updated = await prisma.reminder_jobs.updateMany({
     where: { id: reminder.id, status: expectedFrom },
     data: {
       status: nextStatus,
@@ -127,12 +136,25 @@ async function handleCallAttempt(
     },
   });
 
+  // count===0 means another worker / webhook moved the row out from under us
+  // between the guard and this write. The Vapi call already happened; surface
+  // it so an operator can correlate the orphaned callId by hand if needed.
+  // metadata.reminderJobId still lets the webhook find the reminder.
+  if (updated.count === 0) {
+    console.warn(
+      `[reminder-worker] post-call updateMany lost a race: reminder=${reminder.id} ` +
+        `expectedFrom=${expectedFrom} callId=${result.callId} — last_call_id not stored`
+    );
+    return;
+  }
+
   console.log(
     `[reminder-worker] call placed callId=${result.callId} vapiStatus=${result.status}`
   );
 }
 
 async function handleSendSms(job: Job<ReminderJobData, void, ReminderJobName>) {
+  // Reload the reminder and confirm it's still in the state that expects an SMS.
   const reminder = await prisma.reminder_jobs.findUnique({
     where: { id: job.data.reminderJobId },
   });
@@ -145,6 +167,7 @@ async function handleSendSms(job: Job<ReminderJobData, void, ReminderJobName>) {
     return;
   }
 
+  // Hydrate context and build the SMS body from the same fields the calls used.
   const ctx = await loadJobContext(job.data);
   const toNumber = normalizePhone(ctx.customer.phone);
 
@@ -157,8 +180,10 @@ async function handleSendSms(job: Job<ReminderJobData, void, ReminderJobName>) {
 
   console.log(`[reminder-worker] sending SMS reminderId=${reminder.id}`);
 
+  // Send through Twilio.
   const { sid } = await sendSms(toNumber, body);
 
+  // Conditional terminal transition to SmsSent.
   await prisma.reminder_jobs.updateMany({
     where: { id: reminder.id, status: REMINDER_STATUS.Call2NoAnswer },
     data: {
@@ -171,7 +196,9 @@ async function handleSendSms(job: Job<ReminderJobData, void, ReminderJobName>) {
   console.log(`[reminder-worker] SMS sent sid=${sid}`);
 }
 
+// Boot the BullMQ consumer. Called from scripts/run-worker.ts.
 export function startReminderWorker() {
+  // Dispatch each job to the matching handler by job name.
   const worker = new Worker<ReminderJobData, void, ReminderJobName>(
     REMINDER_QUEUE_NAME,
     async (job) => {
@@ -196,6 +223,7 @@ export function startReminderWorker() {
     }
   );
 
+  // Lifecycle logging.
   worker.on('completed', (job) => {
     console.log(`[reminder-worker] completed ${job.name} jobId=${job.id}`);
   });
@@ -205,9 +233,10 @@ export function startReminderWorker() {
     );
   });
 
+  // Graceful shutdown — BullMQ awaits active jobs to finish, up to lockDuration.
   const shutdown = async (signal: string) => {
     console.log(`[reminder-worker] received ${signal}, draining...`);
-    await worker.close(); // BullMQ awaits active jobs to finish, up to lockDuration
+    await worker.close();
     console.log('[reminder-worker] drained, exiting');
     process.exit(0);
   };

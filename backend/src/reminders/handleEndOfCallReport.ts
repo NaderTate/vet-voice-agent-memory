@@ -1,8 +1,5 @@
 import { prisma } from '../db.js';
-import {
-  enqueueCallAttempt2,
-  enqueueSendSms,
-} from '../queue/reminderQueue.js';
+import { enqueueCallAttempt2, enqueueSendSms } from '../queue/reminderQueue.js';
 import { wasCallAnswered } from '../services/vapiOutbound.js';
 import { REMINDER_STATUS } from './status.js';
 
@@ -31,17 +28,19 @@ function getRetryDelayMs(): number {
  * metadata.reminderJobId stamped on the outbound call to recognize ours.
  */
 export async function handleVapiEndOfCallReport(message: any) {
+  // Pull IDs from the Vapi payload. Different Vapi versions stash metadata at
+  // slightly different paths, so we check both.
   const callId: string | undefined = message?.call?.id;
   const endedReason: string | undefined = message?.endedReason;
   const reminderJobIdFromMeta: number | undefined =
-    message?.call?.metadata?.reminderJobId ??
-    message?.metadata?.reminderJobId;
+    message?.call?.metadata?.reminderJobId ?? message?.metadata?.reminderJobId;
 
   if (!callId) {
     console.warn('[end-of-call] no callId in payload — ignoring');
     return;
   }
 
+  // Find the matching reminder: prefer the metadata ID, fall back to callId.
   const reminder = reminderJobIdFromMeta
     ? await prisma.reminder_jobs.findUnique({
         where: { id: reminderJobIdFromMeta },
@@ -50,17 +49,17 @@ export async function handleVapiEndOfCallReport(message: any) {
         where: { last_call_id: callId },
       });
 
+  // Not one of our outbound calls (probably an inbound webhook event).
   if (!reminder) {
-    console.log(
-      `[end-of-call] callId=${callId} is not a reminder call — ignoring`
-    );
+    console.log(`[end-of-call] callId=${callId} is not a reminder call — ignoring`);
     return;
   }
 
+  // Classify the call outcome using the Vapi endedReason.
   const answered = wasCallAnswered(endedReason);
   console.log(
     `[end-of-call] reminder=${reminder.id} status=${reminder.status} ` +
-      `endedReason=${endedReason} answered=${answered}`
+      `endedReason=${endedReason} answered=${answered}`,
   );
 
   if (answered) {
@@ -83,6 +82,7 @@ export async function handleVapiEndOfCallReport(message: any) {
 
   // No-answer path: branch on which attempt we're on.
   if (reminder.status === REMINDER_STATUS.Call1Placed) {
+    // Conditional transition Call1Placed -> Call1NoAnswer.
     const updated = await prisma.reminder_jobs.updateMany({
       where: { id: reminder.id, status: REMINDER_STATUS.Call1Placed },
       data: {
@@ -91,12 +91,14 @@ export async function handleVapiEndOfCallReport(message: any) {
         updated_at: new Date(),
       },
     });
+    // updated.count === 0 means a duplicate webhook delivery beat us here.
     if (updated.count !== 1) {
       console.log(
-        `[end-of-call] reminder=${reminder.id} call_1 transition lost a race — not enqueuing retry`
+        `[end-of-call] reminder=${reminder.id} call_1 transition lost a race — not enqueuing retry`,
       );
       return;
     }
+    // Schedule the follow-up call.
     await enqueueCallAttempt2(
       {
         reminderJobId: reminder.id,
@@ -104,15 +106,14 @@ export async function handleVapiEndOfCallReport(message: any) {
         customerId: reminder.customer_id,
         petId: reminder.pet_id,
       },
-      getRetryDelayMs()
+      getRetryDelayMs(),
     );
-    console.log(
-      `[end-of-call] enqueued call-attempt-2 for reminder=${reminder.id}`
-    );
+    console.log(`[end-of-call] enqueued call-attempt-2 for reminder=${reminder.id}`);
     return;
   }
 
   if (reminder.status === REMINDER_STATUS.Call2Placed) {
+    // Conditional transition Call2Placed -> Call2NoAnswer.
     const updated = await prisma.reminder_jobs.updateMany({
       where: { id: reminder.id, status: REMINDER_STATUS.Call2Placed },
       data: {
@@ -123,10 +124,11 @@ export async function handleVapiEndOfCallReport(message: any) {
     });
     if (updated.count !== 1) {
       console.log(
-        `[end-of-call] reminder=${reminder.id} call_2 transition lost a race — not enqueuing SMS`
+        `[end-of-call] reminder=${reminder.id} call_2 transition lost a race — not enqueuing SMS`,
       );
       return;
     }
+    // Drop the SMS fallback onto the queue (fires immediately).
     await enqueueSendSms({
       reminderJobId: reminder.id,
       vaccinationId: reminder.vaccination_id,
@@ -137,7 +139,8 @@ export async function handleVapiEndOfCallReport(message: any) {
     return;
   }
 
+  // Reminder was in some other state (terminal, or never got to Call*Placed).
   console.warn(
-    `[end-of-call] reminder=${reminder.id} unexpected status=${reminder.status} — no action`
+    `[end-of-call] reminder=${reminder.id} unexpected status=${reminder.status} — no action`,
   );
 }

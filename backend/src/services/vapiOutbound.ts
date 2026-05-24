@@ -16,6 +16,7 @@ import {
   OUTBOUND_MAX_DURATION_SEC,
   requireEnv,
 } from '../config.js';
+import { buildAllToolDefinitions } from '../tools/index.js';
 
 const VAPI_API_BASE = 'https://api.vapi.ai';
 
@@ -25,25 +26,32 @@ const VAPI_API_BASE = 'https://api.vapi.ai';
 // and gives us a fast-fail if Vapi is slow.
 const VAPI_REQUEST_TIMEOUT_MS = 60_000;
 
+// What the worker passes in to place a call.
 export interface PlaceCallParams {
-  toNumber: string;        // E.164
-  firstMessage: string;    // what the agent says first
-  systemPrompt: string;    // tells the agent its role + context
+  toNumber: string; // E.164
+  firstMessage: string; // what the agent says first
+  systemPrompt: string; // tells the agent its role + context
   metadata?: Record<string, unknown>;
 }
 
+// What we return after a successful placement.
 export interface PlaceCallResult {
   callId: string;
   status: string;
   rawResponse: unknown;
 }
 
-export async function placeOutboundCall(
-  params: PlaceCallParams
-): Promise<PlaceCallResult> {
+export async function placeOutboundCall(params: PlaceCallParams): Promise<PlaceCallResult> {
+  // Credentials + the Vapi-registered phone number we'll dial from.
   const apiKey = requireEnv('VAPI_API_KEY');
   const phoneNumberId = requireEnv('VAPI_PHONE_NUMBER_ID');
+  // Tools call back into our /tool-call route over the public URL (ngrok in dev).
+  const publicBaseUrl = requireEnv('PUBLIC_BASE_URL').replace(/\/$/, '');
 
+  // Full assistant config — Vapi builds the call session from this payload.
+  // Outbound calls always target a known customer (we loaded their row to dial
+  // them), so we expose the 'known' audience tool set — book_appointment lets
+  // the agent actually create the visit when the customer agrees to a slot.
   const body = {
     phoneNumberId,
     customer: { number: params.toNumber },
@@ -57,12 +65,14 @@ export async function placeOutboundCall(
         provider: MODEL_PROVIDER,
         model: MODEL_NAME,
         messages: [{ role: 'system', content: params.systemPrompt }],
+        tools: buildAllToolDefinitions(publicBaseUrl, 'known'),
       },
       maxDurationSeconds: OUTBOUND_MAX_DURATION_SEC,
     },
     metadata: params.metadata,
   };
 
+  // Wire up the 60s timeout via AbortController.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), VAPI_REQUEST_TIMEOUT_MS);
 
@@ -78,20 +88,24 @@ export async function placeOutboundCall(
       signal: controller.signal,
     });
   } finally {
+    // Always clear the timer so a fast response doesn't trigger a stray abort.
     clearTimeout(timeout);
   }
 
+  // Parse body defensively — Vapi sometimes returns plain text on errors.
   const json: any = await res.json().catch(() => ({}));
 
+  // Surface non-2xx with as much detail as Vapi gave us.
   if (!res.ok) {
     const detail = json?.message ?? JSON.stringify(json).slice(0, 300);
     throw new Error(`[vapi-outbound] ${res.status} ${res.statusText}: ${detail}`);
   }
 
+  // The call ID is what we tag the reminder row with for webhook correlation.
   const callId = json?.id;
   if (typeof callId !== 'string' || callId.length === 0) {
     throw new Error(
-      `[vapi-outbound] Vapi response missing string id: ${JSON.stringify(json).slice(0, 300)}`
+      `[vapi-outbound] Vapi response missing string id: ${JSON.stringify(json).slice(0, 300)}`,
     );
   }
 
@@ -111,6 +125,7 @@ const ANSWERED_REASONS = new Set([
   'assistant-forwarded-call',
 ]);
 
+// True when the Vapi endedReason maps to "someone actually picked up".
 export function wasCallAnswered(reason: string | null | undefined): boolean {
   if (!reason) return false;
   return ANSWERED_REASONS.has(reason);

@@ -1,7 +1,9 @@
 // One-shot: scan vaccinations + enqueue any newly-due reminder calls.
-// You'd typically run this on server startup (we do, in src/index.ts) plus
-// once daily via cron / Task Scheduler. Safe to run as often as you want —
-// dedup is by reminder_jobs.vaccination_id UNIQUE + BullMQ deterministic jobId.
+// The web server (src/index.ts) already runs this on boot and on a recurring
+// interval (REMINDER_SCAN_INTERVAL_MINUTES, default 5 min), so you usually
+// don't need this script. Keep it for ad-hoc runs from cron / Task Scheduler
+// or when triaging by hand. Safe to run as often as you want — dedup is by
+// reminder_jobs.vaccination_id UNIQUE + BullMQ deterministic jobId.
 
 import { scanAndEnqueue } from '../src/scheduler/scanAndEnqueue.js';
 
